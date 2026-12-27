@@ -1,0 +1,22 @@
+[package]
+name = "best-tempmail"
+version = "1.0.0"
+edition = "2021"
+description = "Disposable email inboxes for automated tests: wait for the signup email, get the code or the link."
+license = "MIT"
+repository = "https://github.com/mbilalawan926-sys/best-tempmail-rust"
+homepage = "https://best-tempmail.com/api"
+documentation = "https://docs.rs/best-tempmail"
+readme = "README.md"
+keywords = ["email", "testing", "otp", "disposable", "e2e"]
+categories = ["development-tools::testing", "email", "api-bindings"]
+include = ["src/**/*.rs", "README.md", "CHANGELOG.md", "LICENSE", "Cargo.toml"]
+
+[lib]
+name = "best_tempmail"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
