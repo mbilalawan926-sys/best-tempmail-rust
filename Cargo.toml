@@ -1,6 +1,6 @@
 [package]
 name = "best-tempmail"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Disposable email inboxes for automated tests: wait for the signup email, get the code or the link."
 license = "MIT"

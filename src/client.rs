@@ -19,6 +19,10 @@ pub const MAX_LIST_OFFSET: u32 = 5000;
 const MAX_SERVER_WAIT: u64 = 50;
 // Gap between polls when a filter is set and the long poll cannot be used.
 const FILTERED_POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// A 429 inside a wait with no Retry-After pauses this long.
+const DEFAULT_BACKOFF: Duration = Duration::from_secs(5);
+/// A longer Retry-After is a real limit (the free daily cap, say) and is returned.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Which end of the inbox a listing starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -562,9 +566,29 @@ impl Client {
         let path = format!("/inboxes/{}/messages", esc(address));
         let q = list.query()?;
 
-        let first: MessageList = self.call("GET", &path, &q, None)?;
-        if let Some(m) = first.messages.into_iter().next() {
-            return Ok(m);
+        // A short 429 (too many waits open on one key, normal when tests run in
+        // parallel) means "try again in a moment", not "give up". Longer limits
+        // are returned. Gives Ok(None) after pausing.
+        let attempt = |r: Result<MessageList>| -> Result<Option<MessageList>> {
+            match r {
+                Ok(v) => Ok(Some(v)),
+                Err(Error::Api(e)) if e.status == 429 => {
+                    let pause = e.retry_after.unwrap_or(DEFAULT_BACKOFF);
+                    if pause > MAX_BACKOFF {
+                        return Err(Error::Api(e));
+                    }
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(left.min(pause));
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        };
+
+        if let Some(first) = attempt(self.call("GET", &path, &q, None))? {
+            if let Some(m) = first.messages.into_iter().next() {
+                return Ok(m);
+            }
         }
 
         let filtered = f.is_filtering();
@@ -576,14 +600,25 @@ impl Client {
             let left = deadline - now;
             if filtered {
                 std::thread::sleep(left.min(FILTERED_POLL_INTERVAL));
-                let page: MessageList = self.call("GET", &path, &q, None)?;
-                if let Some(m) = page.messages.into_iter().next() {
-                    return Ok(m);
+                if let Some(page) = attempt(self.call("GET", &path, &q, None))? {
+                    if let Some(m) = page.messages.into_iter().next() {
+                        return Ok(m);
+                    }
                 }
             } else {
                 let secs = (left.as_secs_f64().ceil() as u64).clamp(1, MAX_SERVER_WAIT);
-                if let Some(m) = self.wait_once(address, secs)? {
-                    return Ok(m);
+                match self.wait_once(address, secs) {
+                    Ok(Some(m)) => return Ok(m),
+                    Ok(None) => {}
+                    Err(Error::Api(e)) if e.status == 429 => {
+                        let pause = e.retry_after.unwrap_or(DEFAULT_BACKOFF);
+                        if pause > MAX_BACKOFF {
+                            return Err(Error::Api(e));
+                        }
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        std::thread::sleep(left.min(pause));
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }

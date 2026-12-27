@@ -451,6 +451,46 @@ fn timeout_is_honoured_across_several_long_polls() {
 }
 
 #[test]
+fn a_short_429_during_a_wait_pauses_and_keeps_waiting() {
+    let waits = Arc::new(AtomicUsize::new(0));
+    let w = waits.clone();
+    let m = Mock::start(move |r| {
+        if !r.path.ends_with("/wait") {
+            return listing(vec![]);
+        }
+        if w.fetch_add(1, Ordering::SeqCst) == 0 {
+            let mut reply = json(429, j!({"error": "Too many concurrent wait requests."}));
+            reply.1.push(("Retry-After", "1".into()));
+            return reply;
+        }
+        json(200, j!({"message": summary()}))
+    });
+    let started = Instant::now();
+    let msg = client(&m).wait_for_message(ADDR, &wait_opts(10.0)).unwrap();
+    assert_eq!(msg.id, "m1");
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    assert_eq!(waits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_long_429_during_a_wait_is_returned_at_once() {
+    let m = Mock::start(|r| {
+        if !r.path.ends_with("/wait") {
+            return listing(vec![]);
+        }
+        let mut reply = json(429, j!({"error": "Daily limit reached."}));
+        reply.1.push(("Retry-After", "3600".into()));
+        reply
+    });
+    let started = Instant::now();
+    let err = client(&m)
+        .wait_for_message(ADDR, &wait_opts(10.0))
+        .unwrap_err();
+    assert!(err.is_rate_limited(), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
 fn filtered_wait_reports_no_message_on_timeout() {
     let m = Mock::start(|_| listing(vec![]));
     let opts = wait_opts(1.0).filter(ListOptions::new().from("nobody"));
